@@ -145,8 +145,8 @@ void TFM::matchMode6(FrameMatchState &st)
     {
       st.fmatch = st.scndT;
       tcombed = 0;
-      copyFrame(st.dst, st.tmp, vsapi);
-      st.dfrm = st.fmatch;
+      std::swap(st.dst, st.tmp);
+      std::swap(st.dfrm, st.tfrm);
     }
     else
     {
@@ -155,8 +155,8 @@ void TFM::matchMode6(FrameMatchState &st)
       {
         st.fmatch = thrdT;
         tcombed = 0;
-        copyFrame(st.dst, st.tmp, vsapi);
-        st.dfrm = st.fmatch;
+        std::swap(st.dst, st.tmp);
+        std::swap(st.dfrm, st.tfrm);
       }
       else
       {
@@ -165,8 +165,8 @@ void TFM::matchMode6(FrameMatchState &st)
         {
           st.fmatch = frthT;
           tcombed = 0;
-          copyFrame(st.dst, st.tmp, vsapi);
-          st.dfrm = st.fmatch;
+          std::swap(st.dst, st.tmp);
+          std::swap(st.dfrm, st.tfrm);
         }
       }
     }
@@ -260,8 +260,8 @@ bool TFM::matchModeNormal(FrameMatchState &st, VSFrameContext *frameCtx)
         {
           st.fmatch = tmatch;
           tcombed = 0;
-          copyFrame(st.dst, st.tmp, vsapi);
-          st.dfrm = st.fmatch;
+          std::swap(st.dst, st.tmp);
+          std::swap(st.dfrm, st.tfrm);
         }
       }
     }
@@ -284,8 +284,8 @@ bool TFM::matchModeNormal(FrameMatchState &st, VSFrameContext *frameCtx)
         {
           st.fmatch = tmatch;
           tcombed = 0;
-          copyFrame(st.dst, st.tmp, vsapi);
-          st.dfrm = st.fmatch;
+          std::swap(st.dst, st.tmp);
+          std::swap(st.dfrm, st.tfrm);
         }
         else
           createWeaveFrame(st.dst, st.prv, st.src, st.nxt, st.fmatch, st.dfrm);

@@ -21,6 +21,7 @@
 
 #include "TCommonASM.h"
 #include <algorithm>
+#include <vector>
 
 
 
@@ -32,17 +33,16 @@ void buildABSDiffMask_c(const uint8_t* prvp, const uint8_t* nxtp,
   if (width <= 0)
     return;
 
- {
-    for (int y = 0; y < height; ++y)
-    {
-      for (int x = 0; x < width; x++)
-      {
-        reinterpret_cast<pixel_t *>(dstp)[x] = abs(reinterpret_cast<const pixel_t*>(prvp)[x] - reinterpret_cast<const pixel_t*>(nxtp)[x]);
-      }
-      prvp += prv_pitch;
-      nxtp += nxt_pitch;
-      dstp += dst_pitch;
-    }
+  for (int y = 0; y < height; ++y)
+  {
+    const pixel_t *p1 = reinterpret_cast<const pixel_t*>(prvp);
+    const pixel_t *p2 = reinterpret_cast<const pixel_t*>(nxtp);
+    pixel_t *d = reinterpret_cast<pixel_t*>(dstp);
+    for (int x = 0; x < width; x++)
+      d[x] = (pixel_t)std::abs((int)p1[x] - (int)p2[x]);
+    prvp += prv_pitch;
+    nxtp += nxt_pitch;
+    dstp += dst_pitch;
   }
 }
 
@@ -75,13 +75,67 @@ template void do_buildABSDiffMask2<uint16_t>(const uint8_t* prvp, const uint8_t*
 // This C code replaces some thousand line of copy pasted original inline asm lines
 // (plus handles 10+bits)
 
+// Lazy row bitsets for the "> Const19" queries in AnalyzeOnePixel. Built only for rows that
+// actually contain a pixel deep enough to reach the wide scanning part of the analysis.
+template<typename pixel_t>
+struct HighRowBits
+{
+  const pixel_t *tbuffer;
+  ptrdiff_t tpitch;
+  int rows;
+  int Width;
+  int words;
+  int threshold;
+  std::vector<uint64_t> bits;
+  std::vector<uint8_t> built;
+
+  bool anyHigh(int row, int lo, int hi)
+  {
+    if (bits.empty())
+    {
+      bits.assign((size_t)rows * words, 0);
+      built.assign(rows, 0);
+    }
+    if (!built[row])
+    {
+      const pixel_t *r = tbuffer + (size_t)row * tpitch;
+      uint64_t *dst = bits.data() + (size_t)row * words;
+      for (int w = 0; w < words; ++w)
+      {
+        const int base = w * 64;
+        const int end = std::min(base + 64, Width);
+        uint64_t v = 0;
+        for (int x = base; x < end; ++x)
+          if ((int)r[x] > threshold)
+            v |= uint64_t(1) << (x - base);
+        dst[w] = v;
+      }
+      built[row] = 1;
+    }
+    const uint64_t *b = bits.data() + (size_t)row * words;
+    const int firstWord = lo >> 6;
+    const int lastWord = (hi - 1) >> 6;
+    const uint64_t firstMask = ~uint64_t(0) << (lo & 63);
+    const uint64_t lastMask = ~uint64_t(0) >> (63 - ((hi - 1) & 63));
+    if (firstWord == lastWord)
+      return (b[firstWord] & firstMask & lastMask) != 0;
+    if (b[firstWord] & firstMask)
+      return true;
+    for (int w = firstWord + 1; w < lastWord; ++w)
+      if (b[w])
+        return true;
+    return (b[lastWord] & lastMask) != 0;
+  }
+};
+
 // distance of neighboring pixels (always 1 for planar)
 template<typename pixel_t, int bits_per_pixel, int DIST>
 static AVS_FORCEINLINE void AnalyzeOnePixel(uint8_t* dstp,
   const pixel_t* dppp, const pixel_t* dpp,
   const pixel_t* dp,
   const pixel_t* dpn, const pixel_t* dpnn,
-  int& x, int& y, int& Width, int lastyy)
+  int& x, int& y, int& Width, int lastyy,
+  HighRowBits<pixel_t>& high, int rowDppp, int rowDpp, int rowDpn, int rowDpnn)
 {
   constexpr int Const3 = 3 << (bits_per_pixel - 8);
   constexpr int Const19 = 19 << (bits_per_pixel - 8);
@@ -138,31 +192,41 @@ static AVS_FORCEINLINE void AnalyzeOnePixel(uint8_t* dstp,
   startx = x < 4 * DIST ? 0 : x - 4 * DIST;
   stopx = x + 4 * DIST + DIST > Width ? Width : x + 4 * DIST + DIST;
 
-  if (y != 2) {
-    for (esi = startx; esi < stopx; esi += DIST) {
-      if (dppp[esi] > Const19) {
-        upper2 = 1;
-        break;
+  if constexpr (DIST == 1) {
+    if (y != 2 && high.anyHigh(rowDppp, startx, stopx))
+      upper2 = 1;
+    if (high.anyHigh(rowDpp, startx, stopx))
+      upper = 1;
+    if (high.anyHigh(rowDpn, startx, stopx))
+      lower = 1;
+    if (y <= lastyy && high.anyHigh(rowDpnn, startx, stopx))
+      lower2 = 1;
+  }
+  else {
+    if (y != 2) {
+      for (esi = startx; esi < stopx; esi += DIST) {
+        if (dppp[esi] > Const19) {
+          upper2 = 1;
+          break;
+        }
       }
     }
-  }
-
-  for (esi = startx; esi < stopx; esi += DIST)
-  {
-    if (dpp[esi] > Const19)
-      upper = 1;
-    if (dpn[esi] > Const19)
-      lower = 1;
-    if (upper != 0 && lower != 0)
-      break;
-  }
-
-  if (y <= lastyy) {
     for (esi = startx; esi < stopx; esi += DIST)
     {
-      if (dpnn[esi] > Const19) {
-        lower2 = 1;
+      if (dpp[esi] > Const19)
+        upper = 1;
+      if (dpn[esi] > Const19)
+        lower = 1;
+      if (upper != 0 && lower != 0)
         break;
+    }
+    if (y <= lastyy) {
+      for (esi = startx; esi < stopx; esi += DIST)
+      {
+        if (dpnn[esi] > Const19) {
+          lower2 = 1;
+          break;
+        }
       }
     }
   }
@@ -207,9 +271,19 @@ void AnalyzeDiffMask_Planar(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer
   const int lasty = 2 * rows - 4;  // largest y whose dpn row exists
   const int lastyy = 2 * rows - 6; // largest y whose dpnn row exists
 
+  HighRowBits<pixel_t> high;
+  high.tbuffer = tbuffer;
+  high.tpitch = tpitch;
+  high.rows = rows;
+  high.Width = Width;
+  high.words = (Width + 63) >> 6;
+  high.threshold = 19 << (bits_per_pixel - 8);
+
   for (int y = 2; y <= lasty; y += 2) {
+    const int rowDp = y >> 1;
     for (int x = 1; x < Width - 1; x++) {
-      AnalyzeOnePixel<pixel_t, bits_per_pixel, 1>(dstp, dppp, dpp, dp, dpn, dpnn, x, y, Width, lastyy);
+      AnalyzeOnePixel<pixel_t, bits_per_pixel, 1>(dstp, dppp, dpp, dp, dpn, dpnn, x, y, Width, lastyy,
+        high, rowDp - 2, rowDp - 1, rowDp + 1, rowDp + 2);
     }
     dppp += tpitch;
     dpp += tpitch;
@@ -234,17 +308,16 @@ void buildABSDiffMask2_c(const uint8_t* prvp, const uint8_t* nxtp,
   if (width <= 0)
     return;
 
-  constexpr int inc = 1;
   const int Const19 = 19 << (bits_per_pixel - 8);
   const int Const3 = 3 << (bits_per_pixel - 8);
   for (int y = 0; y < height; ++y)
   {
-    for (int x = 0; x < width; x += inc)
+    const pixel_t *p1 = reinterpret_cast<const pixel_t *>(prvp);
+    const pixel_t *p2 = reinterpret_cast<const pixel_t *>(nxtp);
+    for (int x = 0; x < width; ++x)
     {
-      const int diff = abs(reinterpret_cast<const pixel_t *>(prvp)[x] - reinterpret_cast<const pixel_t*>(nxtp)[x]);
-      if (diff > Const19) dstp[x] = 3;
-      else if (diff > Const3) dstp[x] = 1;
-      else dstp[x] = 0;
+      const int diff = std::abs((int)p1[x] - (int)p2[x]);
+      dstp[x] = (uint8_t)(diff > Const19 ? 3 : (diff > Const3 ? 1 : 0));
     }
     prvp += prv_pitch;
     nxtp += nxt_pitch;
@@ -266,16 +339,17 @@ void check_combing_c(const pixel_t* srcp, uint8_t* __restrict cmkp, int width, i
   // no luma masking
   for (int y = 0; y < height; ++y)
   {
+    const pixel_t *upp = srcp - src_pitch;
+    const pixel_t *dn = srcp + src_pitch;
     for (int x = 0; x < width; ++x)
     {
-      const int sFirst = srcp[x] - srcp[x - src_pitch];
-      const int sSecond = srcp[x] - srcp[x + src_pitch];
-      if ((sFirst > cthresh && sSecond > cthresh) || (sFirst < -cthresh && sSecond < -cthresh))
-      {
-        if (abs(srcp[x - src_pitch * 2] + (srcp[x] << 2) + srcp[x + src_pitch * 2]
-          - (3 * (srcp[x - src_pitch] + srcp[x + src_pitch]))) > cthresh6)
-          cmkp[x] = 0xFF;
-      }
+      const int sFirst = (int)srcp[x] - (int)upp[x];
+      const int sSecond = (int)srcp[x] - (int)dn[x];
+      const bool edge = (sFirst > cthresh && sSecond > cthresh) ||
+        (sFirst < -cthresh && sSecond < -cthresh);
+      const int comb = (int)srcp[x - src_pitch * 2] + ((int)srcp[x] << 2) + (int)srcp[x + src_pitch * 2]
+        - 3 * ((int)upp[x] + (int)dn[x]);
+      cmkp[x] = (edge && abs(comb) > cthresh6) ? 0xFF : 0;
     }
     srcp += src_pitch;
     cmkp += cmk_pitch;
@@ -291,10 +365,11 @@ void check_combing_c_Metric1(const pixel_t* srcp, uint8_t* __restrict cmkp, int 
   // cthresh is scaled to actual bit depth
   for (int y = 0; y < height; ++y)
   {
+    const pixel_t *upp = srcp - src_pitch;
+    const pixel_t *dn = srcp + src_pitch;
     for (int x = 0; x < width; ++x)
     {
-      if ((safeint_t)(srcp[x] - srcp[x - src_pitch]) * (srcp[x] - srcp[x + src_pitch]) > cthreshsq)
-        cmkp[x] = 0xFF;
+      cmkp[x] = ((safeint_t)(srcp[x] - upp[x]) * (safeint_t)(srcp[x] - dn[x]) > cthreshsq) ? 0xFF : 0;
     }
     srcp += src_pitch;
     cmkp += cmk_pitch;

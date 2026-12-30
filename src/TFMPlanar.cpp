@@ -23,10 +23,18 @@
 **   Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 */
 
+#include <bit>
 #include <cstring>
 #include "TFM.h"
 #include "TCommonASM.h"
 #include <algorithm>
+
+static inline uint64_t load8Bytes(const uint8_t *p)
+{
+  uint64_t v;
+  memcpy(&v, p, sizeof(v));
+  return v;
+}
 
 
 template<int planarType>
@@ -253,8 +261,18 @@ static void countCombedRows(const uint8_t *&cmkpp, const uint8_t *&cmkp, const u
   {
     const int temp1 = (y >> yshift)*xblocks4;
     const int temp2 = ((y + yhalf) >> yshift)*xblocks4;
-    for (int x = 0; x < Width; ++x)
+    int x = 0;
+    while (x < Width)
     {
+      if (x + 8 <= Width)
+      {
+        const uint64_t both = load8Bytes(cmkpp + x) & load8Bytes(cmkp + x) & load8Bytes(cmkpn + x);
+        if (both == 0)
+        {
+          x += 8;
+          continue;
+        }
+      }
       if (cmkpp[x] == 0xFF && cmkp[x] == 0xFF && cmkpn[x] == 0xFF)
       {
         const int box1 = (x >> xshift) << 2;
@@ -264,6 +282,7 @@ static void countCombedRows(const uint8_t *&cmkpp, const uint8_t *&cmkp, const u
         ++cArray[temp2 + box1 + 2];
         ++cArray[temp2 + box2 + 3];
       }
+      ++x;
     }
     cmkpp += cmk_pitch;
     cmkp += cmk_pitch;
@@ -305,16 +324,31 @@ bool TFM::checkCombedPlanar_core([[maybe_unused]] const VSFrame *src, [[maybe_un
         const uint8_t *cmkpT = cmkp;
         const uint8_t *cmkpnT = cmkpn;
         int sum = 0;
-        for (int u = 0; u < yhalf; ++u)
+        if (xhalf >= 8)
         {
-          for (int v = 0; v < xhalf; ++v)
+          for (int u = 0; u < yhalf; ++u)
           {
-            if (cmkppT[x + v] == 0xFF && cmkpT[x + v] == 0xFF &&
-              cmkpnT[x + v] == 0xFF) ++sum;
+            for (int v = 0; v < xhalf; v += 8)
+            {
+              const uint64_t both = load8Bytes(cmkppT + x + v) & load8Bytes(cmkpT + x + v) &
+                load8Bytes(cmkpnT + x + v);
+              sum += std::popcount(both & 0x0101010101010101ULL);
+            }
+            cmkppT += cmk_pitch;
+            cmkpT += cmk_pitch;
+            cmkpnT += cmk_pitch;
           }
-          cmkppT += cmk_pitch;
-          cmkpT += cmk_pitch;
-          cmkpnT += cmk_pitch;
+        }
+        else
+        {
+          for (int u = 0; u < yhalf; ++u)
+          {
+            for (int v = 0; v < xhalf; ++v)
+              sum += (cmkppT[x + v] & cmkpT[x + v] & cmkpnT[x + v]) & 1;
+            cmkppT += cmk_pitch;
+            cmkpT += cmk_pitch;
+            cmkpnT += cmk_pitch;
+          }
         }
         if (sum)
         {

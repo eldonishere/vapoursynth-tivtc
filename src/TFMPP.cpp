@@ -23,6 +23,7 @@
 **   Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 */
 
+#include <cstring>
 #include <memory>
 #include "TFM.h"
 #include "TFMPP.h"
@@ -35,22 +36,7 @@ const VSFrame *TFMPP::GetFrame(int n, int activationReason, VSFrameContext *fram
   else if (n > nfrms) n = nfrms;
 
   if (activationReason == arInitial) {
-      // Use frame n's effective (post-override) PP, not the member PP -- which may still
-      // hold a different frame's value at this point. arAllFramesReady fetches n-1/n+1 when
-      // PP>4, so they must be requested here under the same condition or getFrameFilter
-      // returns NULL and getProperties() dereferences it.
-      const int ppN = getEffectivePP(n);
-      if (ppN > 4)
-          vsapi->requestFrameFilter(std::max(0, n - 1), child, frameCtx);
-
-      if (uC2)
-          vsapi->requestFrameFilter(n, clip2, frameCtx);
-
       vsapi->requestFrameFilter(n, child, frameCtx);
-
-      if (ppN > 4)
-          vsapi->requestFrameFilter(std::min(n + 1, nfrms), child, frameCtx);
-
       return nullptr;
   } else if (activationReason != arAllFramesReady) {
       return nullptr;
@@ -64,27 +50,69 @@ const VSFrame *TFMPP::GetFrame(int n, int activationReason, VSFrameContext *fram
   {
     return src;
   }
+
   getSetOvr(n);
+
+  // Clean frames are returned immediately above, so neighbouring TFM frames (needed only by
+  // the motion-adaptive PP modes) and clip2 frame n (used only when post-processing) are not
+  // requested until a frame is known to be combed. Returning nullptr with pending requests
+  // makes the core call us again once they are ready, and avoids evaluating clip2 and the
+  // two extra TFM frames for every clean frame in the clip.
+  const bool needNeighbours = PP > 4;
+  const VSFrame *prv = nullptr;
+  const VSFrame *nxt = nullptr;
+  const VSFrame *frame2 = nullptr;
+  bool requested = false;
+  if (needNeighbours)
+  {
+    const int prvN = std::max(0, n - 1);
+    const int nxtN = std::min(n + 1, nfrms);
+    prv = vsapi->getFrameFilter(prvN, child, frameCtx);
+    if (!prv)
+    {
+      vsapi->requestFrameFilter(prvN, child, frameCtx);
+      requested = true;
+    }
+    nxt = vsapi->getFrameFilter(nxtN, child, frameCtx);
+    if (!nxt)
+    {
+      vsapi->requestFrameFilter(nxtN, child, frameCtx);
+      requested = true;
+    }
+  }
+  if (uC2)
+  {
+    frame2 = vsapi->getFrameFilter(n, clip2, frameCtx);
+    if (!frame2)
+    {
+      vsapi->requestFrameFilter(n, clip2, frameCtx);
+      requested = true;
+    }
+  }
+  if (requested)
+  {
+    if (prv) vsapi->freeFrame(prv);
+    if (nxt) vsapi->freeFrame(nxt);
+    if (frame2) vsapi->freeFrame(frame2);
+    vsapi->freeFrame(src);
+    return nullptr;
+  }
+
   VSFrame *dst;
   if (PP > 4)
   {
     int use = 0;
 
-    const VSFrame *prv = vsapi->getFrameFilter(std::max(0, n - 1), child, frameCtx);
     getProperties(prv, field, combed);
     if (!combed && field != -1 && n != 0) ++use;
-    const VSFrame *nxt = vsapi->getFrameFilter(std::min(n + 1, nfrms), child, frameCtx);
     getProperties(nxt, field, combed);
     if (!combed && field != -1 && n != nfrms) use += 2;
     if (use > 0)
     {
       dst = vsapi->newVideoFrame(&vi->format, vi->width, vi->height, src, core);
       buildMotionMask(prv, src, nxt, mmask, use);
-      if (uC2) {
-        const VSFrame *frame = vsapi->getFrameFilter(n, clip2, frameCtx);
-        maskClip2(src, frame, mmask, dst);
-        vsapi->freeFrame(frame);
-      }
+      if (uC2)
+        maskClip2(src, frame2, mmask, dst);
       else
       {
         if (PP == 5)
@@ -108,9 +136,16 @@ const VSFrame *TFMPP::GetFrame(int n, int activationReason, VSFrameContext *fram
     {
       if (uC2)
       {
-          const VSFrame *frame = vsapi->getFrameFilter(n, clip2, frameCtx);
-        dst = vsapi->copyFrame(frame, core);
-        vsapi->freeFrame(frame);
+        // With no display text there is nothing to attach to the frame, so hand the clip2
+        // frame straight through instead of making a shallow copy of it.
+        if (!display)
+        {
+          vsapi->freeFrame(prv);
+          vsapi->freeFrame(nxt);
+          vsapi->freeFrame(src);
+          return frame2;
+        }
+        dst = vsapi->copyFrame(frame2, core);
       }
       else
       {
@@ -140,9 +175,12 @@ const VSFrame *TFMPP::GetFrame(int n, int activationReason, VSFrameContext *fram
     // PP <= 4
     if (uC2)
     {
-        const VSFrame *frame = vsapi->getFrameFilter(n, clip2, frameCtx);
-      dst = vsapi->copyFrame(frame, core);
-      vsapi->freeFrame(frame);
+      if (!display)
+      {
+        vsapi->freeFrame(src);
+        return frame2;
+      }
+      dst = vsapi->copyFrame(frame2, core);
     }
     else
     {
@@ -165,6 +203,7 @@ const VSFrame *TFMPP::GetFrame(int n, int activationReason, VSFrameContext *fram
     }
   }
   vsapi->freeFrame(src);
+  if (uC2) vsapi->freeFrame(frame2);
   if (display) writeDisplay(dst, n, fieldSrc);
   return dst;
 }
@@ -209,62 +248,82 @@ void TFMPP::buildMotionMask_core(const VSFrame *prv, const VSFrame *src, const V
 
     if (use == 1)
     {
+      memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
+      for (int y = 1; y < height - 1; ++y)
       {
-        memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
-        for (int y = 1; y < height - 1; ++y)
+        const pixel_t *p0 = prvpp;
+        const pixel_t *p1 = prvpp + prv_pitch;
+        const pixel_t *p2 = prvpp + 2 * prv_pitch;
+        const pixel_t *s0 = srcpp;
+        const pixel_t *s1 = srcpp + src_pitch;
+        const pixel_t *s2 = srcpp + 2 * src_pitch;
+        for (int x = 0; x < width; ++x)
         {
-          for (int x = 0; x < width; ++x)
-          {
-            if (!(abs(prvpp[x] - srcpp[x]) > mthresh_scaled || abs(prvpp[x + prv_pitch] - srcpp[x + src_pitch]) > mthresh_scaled ||
-              abs(prvpp[x + 2 * prv_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled)) maskw[x] = 0;
-          }
-          prvpp += prv_pitch;
-          srcpp += src_pitch;
-          maskw += msk_pitch;
+          const int d0 = std::abs((int)p0[x] - (int)s0[x]);
+          const int d1 = std::abs((int)p1[x] - (int)s1[x]);
+          const int d2 = std::abs((int)p2[x] - (int)s2[x]);
+          maskw[x] = (d0 > mthresh_scaled || d1 > mthresh_scaled || d2 > mthresh_scaled) ? 0xFF : 0;
         }
+        prvpp += prv_pitch;
+        srcpp += src_pitch;
+        maskw += msk_pitch;
       }
     }
     else if (use == 2)
     {
+      memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
+      for (int y = 1; y < height - 1; ++y)
       {
-        memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
-        for (int y = 1; y < height - 1; ++y)
+        const pixel_t *n0p = nxtpp;
+        const pixel_t *n1 = nxtpp + nxt_pitch;
+        const pixel_t *n2p = nxtpp + 2 * nxt_pitch;
+        const pixel_t *s0 = srcpp;
+        const pixel_t *s1 = srcpp + src_pitch;
+        const pixel_t *s2 = srcpp + 2 * src_pitch;
+        for (int x = 0; x < width; ++x)
         {
-          for (int x = 0; x < width; ++x)
-          {
-            if (!(abs(nxtpp[x] - srcpp[x]) > mthresh_scaled || abs(nxtpp[x + nxt_pitch] - srcpp[x + src_pitch]) > mthresh_scaled ||
-              abs(nxtpp[x + 2 * nxt_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled)) maskw[x] = 0;
-          }
-          srcpp += src_pitch;
-          nxtpp += nxt_pitch;
-          maskw += msk_pitch;
+          const int d0 = std::abs((int)n0p[x] - (int)s0[x]);
+          const int d1 = std::abs((int)n1[x] - (int)s1[x]);
+          const int d2 = std::abs((int)n2p[x] - (int)s2[x]);
+          maskw[x] = (d0 > mthresh_scaled || d1 > mthresh_scaled || d2 > mthresh_scaled) ? 0xFF : 0;
         }
+        srcpp += src_pitch;
+        nxtpp += nxt_pitch;
+        maskw += msk_pitch;
       }
     }
     else
     {
       // use not 1 or 2
+      memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
+      for (int y = 1; y < height - 1; ++y)
       {
-        memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
-        for (int y = 1; y < height - 1; ++y)
+        const pixel_t *p0p = prvpp;
+        const pixel_t *pc = prvpp + prv_pitch;
+        const pixel_t *p2p = prvpp + 2 * prv_pitch;
+        const pixel_t *n0p = nxtpp;
+        const pixel_t *nc = nxtpp + nxt_pitch;
+        const pixel_t *n2p = nxtpp + 2 * nxt_pitch;
+        const pixel_t *s0 = srcpp;
+        const pixel_t *sc = srcpp + src_pitch;
+        const pixel_t *s2 = srcpp + 2 * src_pitch;
+        for (int x = 0; x < width; ++x)
         {
-          for (int x = 0; x < width; ++x)
-          {
-            if (!(((abs(prvpp[x + prv_pitch] - srcpp[x + src_pitch]) > mthresh_scaled) && (abs(nxtpp[x] - srcpp[x]) > mthresh_scaled ||
-              abs(nxtpp[x + nxt_pitch] - srcpp[x + src_pitch]) > mthresh_scaled || abs(nxtpp[x + 2 * nxt_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled)) ||
-              ((abs(nxtpp[x + nxt_pitch] - srcpp[x + src_pitch]) > mthresh_scaled) && (abs(prvpp[x] - srcpp[x]) > mthresh_scaled ||
-                abs(prvpp[x + prv_pitch] - srcpp[x + src_pitch]) > mthresh_scaled || abs(prvpp[x + 2 * prv_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled)) ||
-                (abs(prvpp[x] - srcpp[x]) > mthresh_scaled && abs(prvpp[x + 2 * prv_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled &&
-              (abs(nxtpp[x] - srcpp[x]) > mthresh_scaled || abs(nxtpp[x + 2 * nxt_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled)) ||
-                  ((abs(prvpp[x] - srcpp[x]) > mthresh_scaled || abs(prvpp[x + 2 * prv_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled) &&
-                    abs(nxtpp[x] - srcpp[x]) > mthresh_scaled && abs(nxtpp[x + 2 * nxt_pitch] - srcpp[x + 2 * src_pitch]) > mthresh_scaled)))
-              maskw[x] = 0;
-          }
-          prvpp += prv_pitch;
-          srcpp += src_pitch;
-          nxtpp += nxt_pitch;
-          maskw += msk_pitch;
+          const bool a = std::abs((int)p0p[x] - (int)s0[x]) > mthresh_scaled;
+          const bool b = std::abs((int)n0p[x] - (int)s0[x]) > mthresh_scaled;
+          const bool c = std::abs((int)pc[x] - (int)sc[x]) > mthresh_scaled;
+          const bool d = std::abs((int)nc[x] - (int)sc[x]) > mthresh_scaled;
+          const bool e = std::abs((int)p2p[x] - (int)s2[x]) > mthresh_scaled;
+          const bool f = std::abs((int)n2p[x] - (int)s2[x]) > mthresh_scaled;
+          maskw[x] = ((c && (b || d || f)) ||
+            (d && (a || c || e)) ||
+            (a && e && (b || f)) ||
+            ((a || e) && b && f)) ? 0xFF : 0;
         }
+        prvpp += prv_pitch;
+        srcpp += src_pitch;
+        nxtpp += nxt_pitch;
+        maskw += msk_pitch;
       }
     }
   }
@@ -305,15 +364,11 @@ void TFMPP::denoisePlanar(VSFrame *mask) const
       {
         if (maskp[x] == 0xFF)
         {
-          if (maskpp[x - 1] == 0xFF) continue;
-          if (maskpp[x] == 0xFF) continue;
-          if (maskpp[x + 1] == 0xFF) continue;
-          if (maskp[x - 1] == 0xFF) continue;
-          if (maskp[x + 1] == 0xFF) continue;
-          if (maskpn[x - 1] == 0xFF) continue;
-          if (maskpn[x] == 0xFF) continue;
-          if (maskpn[x + 1] == 0xFF) continue;
-          maskp[x] = 0;
+          // Mask values are only 0 or 0xFF, so "any neighbour is set" is one OR. An isolated
+          // set pixel is cleared; a pixel with any set neighbour is kept as-is.
+          maskp[x] = maskpp[x - 1] | maskpp[x] | maskpp[x + 1] |
+            maskp[x - 1] | maskp[x + 1] |
+            maskpn[x - 1] | maskpn[x] | maskpn[x + 1];
         }
       }
       maskpp += msk_pitch;
@@ -970,17 +1025,12 @@ void TFMPP::maskClip2(const VSFrame *src, const VSFrame *deint, const VSFrame *m
     dstp = vsapi->getWritePtr(dst, plane);
     dst_pitch = vsapi->getStride(dst, plane);
 
-    using maskClip2_fn_t = decltype(maskClip2_C<uint8_t>);
-    maskClip2_fn_t* maskClip2_fn;
-
     if (pixelsize == 1)
-      maskClip2_fn = maskClip2_C<uint8_t>;
+      maskClip2_C<uint8_t>(srcp, dntp, maskp, dstp, src_pitch, dnt_pitch, msk_pitch, dst_pitch, width, height);
     else if (pixelsize == 2)
-      maskClip2_fn = maskClip2_C<uint16_t>;
+      maskClip2_C<uint16_t>(srcp, dntp, maskp, dstp, src_pitch, dnt_pitch, msk_pitch, dst_pitch, width, height);
     else
       return; // n/a no float support
-
-    maskClip2_fn(srcp, dntp, maskp, dstp, src_pitch, dnt_pitch, msk_pitch, dst_pitch, width, height);
   }
 }
 
@@ -990,15 +1040,43 @@ void maskClip2_C(const uint8_t* srcp, const uint8_t* dntp,
   const uint8_t* maskp, uint8_t* __restrict dstp, ptrdiff_t src_pitch, ptrdiff_t dnt_pitch,
   ptrdiff_t msk_pitch, ptrdiff_t dst_pitch, int width, int height)
 {
+  // The mask is 8 bits per pixel no matter the format. Uniform stretches (the common case
+  // after the motion mask has been denoised) are copied a row/run at a time; mixed chunks
+  // use a branchless select so the compiler can vectorise them.
+  auto load8 = [](const uint8_t *p) {
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+  };
   for (int y = 0; y < height; ++y)
   {
-    for (int x = 0; x < width; ++x)
+    const pixel_t *s = reinterpret_cast<const pixel_t*>(srcp);
+    const pixel_t *d = reinterpret_cast<const pixel_t*>(dntp);
+    pixel_t *o = reinterpret_cast<pixel_t*>(dstp);
+
+    int x = 0;
+    while (x + 8 <= width)
     {
-      if (maskp[x] == 0xFF)
-        reinterpret_cast<pixel_t*>(dstp)[x] = reinterpret_cast<const pixel_t*>(dntp)[x];
+      const uint64_t first = load8(maskp + x);
+      if (first == 0 || first == ~uint64_t(0))
+      {
+        const int start = x;
+        x += 8;
+        while (x + 8 <= width && load8(maskp + x) == first)
+          x += 8;
+        const pixel_t *from = first == 0 ? s : d;
+        memcpy(o + start, from + start, (size_t)(x - start) * sizeof(pixel_t));
+      }
       else
-        reinterpret_cast<pixel_t*>(dstp)[x] = reinterpret_cast<const pixel_t*>(srcp)[x];
+      {
+        for (int k = 0; k < 8; ++k)
+          o[x + k] = maskp[x + k] == 0xFF ? d[x + k] : s[x + k];
+        x += 8;
+      }
     }
+    for (; x < width; ++x)
+      o[x] = maskp[x] == 0xFF ? d[x] : s[x];
+
     maskp += msk_pitch;
     srcp += src_pitch;
     dntp += dnt_pitch;

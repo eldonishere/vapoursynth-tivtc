@@ -740,19 +740,17 @@ void TDecimate::calcMetricPreBuf(int n1, int n2, int pos, const VSVideoInfo *vit
 
 void CalcMetricsExtracted(const VSFrame *prevt, const VSFrame *currt, CalcMetricData& d, VSCore *core, const VSAPI *vsapi)
 {
-  VSFrame *prev = nullptr, *curr = nullptr;
+  const VSFrame *prev = prevt;
+  const VSFrame *curr = currt;
 
   if (d.predenoise)
   {
-    prev = vsapi->newVideoFrame(&d.vi.format, d.vi.width, d.vi.height, nullptr, core);
-    curr = vsapi->newVideoFrame(&d.vi.format, d.vi.width, d.vi.height, nullptr, core);
-    blurFrame(prevt, prev, 2, d.chroma, core, vsapi);
-    blurFrame(currt, curr, 2, d.chroma, core, vsapi);
-  }
-  else
-  {
-    prev = vsapi->copyFrame(prevt, core);
-    curr = vsapi->copyFrame(currt, core);
+    VSFrame *p = vsapi->newVideoFrame(&d.vi.format, d.vi.width, d.vi.height, nullptr, core);
+    VSFrame *c = vsapi->newVideoFrame(&d.vi.format, d.vi.width, d.vi.height, nullptr, core);
+    blurFrame(prevt, p, 2, d.chroma, core, vsapi);
+    blurFrame(currt, c, 2, d.chroma, core, vsapi);
+    prev = p;
+    curr = c;
   }
 
   // core start
@@ -829,8 +827,11 @@ void CalcMetricsExtracted(const VSFrame *prevt, const VSFrame *currt, CalcMetric
     }
   }
 
-  vsapi->freeFrame(prev);
-  vsapi->freeFrame(curr);
+  if (d.predenoise)
+  {
+    vsapi->freeFrame(prev);
+    vsapi->freeFrame(curr);
+  }
 }
 
 uint64_t TDecimate::calcMetric(const VSFrame *prevt, const VSFrame *currt, const VSVideoInfo *vit, int &blockNI,
