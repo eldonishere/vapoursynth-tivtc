@@ -9,12 +9,19 @@ jobs:
         include:
         - arch: linux_x86_64
           runs-on: ubuntu-latest
+          macos_arch: auto64
         - arch: linux_aarch64
           runs-on: ubuntu-24.04-arm
+          macos_arch: auto64
+        # Both macOS wheels are built on the Intel runner, cross-compiling arm64 there.
+        # macOS arm64 hosted runners are frequently capacity-constrained while macos-26-intel
+        # is available, and cibuildwheel supports this cross-compilation.
         - arch: macosx_x86_64
           runs-on: macos-26-intel
+          macos_arch: x86_64
         - arch: macosx_arm64
-          runs-on: macos-26
+          runs-on: macos-26-intel
+          macos_arch: arm64
       fail-fast: false
 
     runs-on: ${{ matrix.runs-on }}
@@ -28,6 +35,7 @@ jobs:
       env:
         CIBW_BUILD: cp314-*
         CIBW_BUILD_FRONTEND: uv
+        CIBW_ARCHS_MACOS: ${{ matrix.macos_arch }}
         CIBW_ENVIRONMENT_MACOS: > 
           MACOSX_DEPLOYMENT_TARGET=15.0
       with:
