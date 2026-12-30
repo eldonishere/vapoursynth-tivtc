@@ -206,6 +206,8 @@ private:
   void weaveField(VSFrame *dst, const VSFrame *from, int plane, int parity) const;
   void createWeaveFrame(VSFrame *dst, const VSFrame *prv, const VSFrame *src,
     const VSFrame *nxt, int match, int &cfrm) const;
+  void ensureDstFrame(FrameMatchState &st) const;
+  void ensureTmpFrame(FrameMatchState &st) const;
   
   bool getMatchOvr(int n, int &match, int &combed, bool &d2vmatch, bool isSC);
   void warnOvrOverrides() const;
@@ -251,7 +253,7 @@ private:
   void micChange(int n, int m1, int m2, VSFrame *dst, const VSFrame *prv,
     const VSFrame *src, const VSFrame *nxt, int &fmatch,
     int &combed, int &cfrm) const;
-  void checkmm(int &cmatch, int m1, int m2, VSFrame *dst, int &dfrm, VSFrame *tmp, int &tfrm,
+  void checkmm(int &cmatch, int m1, int m2, VSFrame *dst, int &dfrm, VSFrame *&tmp, int &tfrm,
     const VSFrame *prv, const VSFrame *src, const VSFrame *nxt, int n,
     MicArray &blockN, int &xblocks, MicArray &mics);
 

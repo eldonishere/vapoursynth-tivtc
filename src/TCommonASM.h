@@ -57,7 +57,7 @@ void do_buildABSDiffMask(const uint8_t* prvp, const uint8_t* nxtp, uint8_t* tbuf
   ptrdiff_t prv_pitch, ptrdiff_t nxt_pitch, ptrdiff_t tpitch, int width, int height);
 
 template<typename pixel_t, int bits_per_pixel>
-void AnalyzeDiffMask_Planar(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer, ptrdiff_t tpitch, int Width, int Height);
+void AnalyzeDiffMask_Planar(uint8_t* __restrict dstp, ptrdiff_t dst_pitch, const uint8_t* __restrict tbuffer, ptrdiff_t tpitch, int Width, int Height);
 
 
 

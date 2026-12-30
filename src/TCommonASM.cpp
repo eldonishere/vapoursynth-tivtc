@@ -21,13 +21,14 @@
 
 #include "TCommonASM.h"
 #include <algorithm>
+#include <array>
 #include <vector>
 
 
 
 
 template<typename pixel_t>
-void buildABSDiffMask_c(const uint8_t* prvp, const uint8_t* nxtp,
+void buildABSDiffMask_c(const uint8_t* __restrict prvp, const uint8_t* __restrict nxtp,
   uint8_t* __restrict dstp, ptrdiff_t prv_pitch, ptrdiff_t nxt_pitch, ptrdiff_t dst_pitch, int width, int height)
 {
   if (width <= 0)
@@ -75,234 +76,194 @@ template void do_buildABSDiffMask2<uint16_t>(const uint8_t* prvp, const uint8_t*
 // This C code replaces some thousand line of copy pasted original inline asm lines
 // (plus handles 10+bits)
 
-// Lazy row bitsets for the "> Const19" queries in AnalyzeOnePixel. Built only for rows that
-// actually contain a pixel deep enough to reach the wide scanning part of the analysis.
-template<typename pixel_t>
-struct HighRowBits
-{
-  const pixel_t *tbuffer;
-  ptrdiff_t tpitch;
-  int rows;
-  int Width;
-  int words;
-  int threshold;
-  std::vector<uint64_t> bits;
-  std::vector<uint8_t> built;
-
-  bool anyHigh(int row, int lo, int hi)
-  {
-    if (bits.empty())
-    {
-      bits.assign((size_t)rows * words, 0);
-      built.assign(rows, 0);
-    }
-    if (!built[row])
-    {
-      const pixel_t *r = tbuffer + (size_t)row * tpitch;
-      uint64_t *dst = bits.data() + (size_t)row * words;
-      for (int w = 0; w < words; ++w)
-      {
-        const int base = w * 64;
-        const int end = std::min(base + 64, Width);
-        uint64_t v = 0;
-        for (int x = base; x < end; ++x)
-          if ((int)r[x] > threshold)
-            v |= uint64_t(1) << (x - base);
-        dst[w] = v;
-      }
-      built[row] = 1;
-    }
-    const uint64_t *b = bits.data() + (size_t)row * words;
-    const int firstWord = lo >> 6;
-    const int lastWord = (hi - 1) >> 6;
-    const uint64_t firstMask = ~uint64_t(0) << (lo & 63);
-    const uint64_t lastMask = ~uint64_t(0) >> (63 - ((hi - 1) & 63));
-    if (firstWord == lastWord)
-      return (b[firstWord] & firstMask & lastMask) != 0;
-    if (b[firstWord] & firstMask)
-      return true;
-    for (int w = firstWord + 1; w < lastWord; ++w)
-      if (b[w])
-        return true;
-    return (b[lastWord] & lastMask) != 0;
-  }
-};
-
-// distance of neighboring pixels (always 1 for planar)
-template<typename pixel_t, int bits_per_pixel, int DIST>
-static AVS_FORCEINLINE void AnalyzeOnePixel(uint8_t* dstp,
-  const pixel_t* dppp, const pixel_t* dpp,
-  const pixel_t* dp,
-  const pixel_t* dpn, const pixel_t* dpnn,
-  int& x, int& y, int& Width, int lastyy,
-  HighRowBits<pixel_t>& high, int rowDppp, int rowDpp, int rowDpn, int rowDpnn)
-{
-  constexpr int Const3 = 3 << (bits_per_pixel - 8);
-  constexpr int Const19 = 19 << (bits_per_pixel - 8);
-
-  if (dp[x] <= Const3)
-    return;
-
-  if (dp[x - DIST] <= Const3 && dp[x + DIST] <= Const3 &&
-    dpp[x - DIST] <= Const3 && dpp[x] <= Const3 && dpp[x + DIST] <= Const3 &&
-    dpn[x - DIST] <= Const3 && dpn[x] <= Const3 && dpn[x + DIST] <= Const3)
-    return;
-
-  dstp[x]++;
-
-  if (dp[x] <= Const19)
-    return;
-
-  int edi = 0;
-  int lower = 0;
-  int upper = 0;
-
-  if (dpp[x - DIST] > Const19) edi++;
-  if (dpp[x] > Const19) edi++;
-  if (dpp[x + DIST] > Const19) edi++;
-
-  if (edi != 0) upper = 1;
-
-  if (dp[x - DIST] > Const19) edi++;
-  if (dp[x + DIST] > Const19) edi++;
-
-  int esi = edi;
-
-  if (dpn[x - DIST] > Const19) edi++;
-  if (dpn[x] > Const19) edi++;
-  if (dpn[x + DIST] > Const19) edi++;
-
-  if (edi <= 2)
-    return;
-
-  int count = edi;
-  if (count != esi) {
-    lower = 1;
-    if (upper != 0) {
-      dstp[x] += 2;
-      return;
-    }
-  }
-
-  int lower2 = 0;
-  int upper2 = 0;
-
-  int startx, stopx;
-
-  startx = x < 4 * DIST ? 0 : x - 4 * DIST;
-  stopx = x + 4 * DIST + DIST > Width ? Width : x + 4 * DIST + DIST;
-
-  if constexpr (DIST == 1) {
-    if (y != 2 && high.anyHigh(rowDppp, startx, stopx))
-      upper2 = 1;
-    if (high.anyHigh(rowDpp, startx, stopx))
-      upper = 1;
-    if (high.anyHigh(rowDpn, startx, stopx))
-      lower = 1;
-    if (y <= lastyy && high.anyHigh(rowDpnn, startx, stopx))
-      lower2 = 1;
-  }
-  else {
-    if (y != 2) {
-      for (esi = startx; esi < stopx; esi += DIST) {
-        if (dppp[esi] > Const19) {
-          upper2 = 1;
-          break;
-        }
-      }
-    }
-    for (esi = startx; esi < stopx; esi += DIST)
-    {
-      if (dpp[esi] > Const19)
-        upper = 1;
-      if (dpn[esi] > Const19)
-        lower = 1;
-      if (upper != 0 && lower != 0)
-        break;
-    }
-    if (y <= lastyy) {
-      for (esi = startx; esi < stopx; esi += DIST)
-      {
-        if (dpnn[esi] > Const19) {
-          lower2 = 1;
-          break;
-        }
-      }
-    }
-  }
-
-  if (upper == 0) {
-    if (lower == 0 || lower2 == 0) {
-      if (count > 4)
-        dstp[x] += 4;
-    }
-    else {
-      dstp[x] += 2;
-    }
-  }
-  else {
-    if (lower != 0 || upper2 != 0) {
-      dstp[x] += 2;
-    }
-    else {
-      if (count > 4)
-        dstp[x] += 4;
-    }
-  }
-}
-
-// Common TDeint and TFM version
+// Bit-parallel combing-map analysis. Each threshold test is evaluated for 64 columns at a
+// time with bitsets; the per-pixel result only takes a few branchless bitwise operations.
 template<typename pixel_t, int bits_per_pixel>
-void AnalyzeDiffMask_Planar(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer8, ptrdiff_t tpitch, int Width, int Height)
+void AnalyzeDiffMask_Planar(uint8_t* __restrict dstp, ptrdiff_t dst_pitch, const uint8_t* __restrict tbuffer8, ptrdiff_t tpitch, int Width, int Height)
 {
   tpitch /= sizeof(pixel_t);
-  const pixel_t* tbuffer = reinterpret_cast<const pixel_t*>(tbuffer8);
-  const pixel_t* dppp = tbuffer - tpitch;
-  const pixel_t* dpp = tbuffer;
-  const pixel_t* dp = tbuffer + tpitch;
-  const pixel_t* dpn = tbuffer + tpitch * 2;
-  const pixel_t* dpnn = tbuffer + tpitch * 3;
+  const pixel_t* __restrict tbuffer = reinterpret_cast<const pixel_t*>(tbuffer8);
 
-  // buildABSDiffMask() only fills (Height >> 1) rows of tbuffer. For an even plane height that
-  // is exactly what the walk below needs, but for an odd height (4:2:0 chroma of a clip whose
-  // height is 2 mod 4) deriving the limits from Height instead reads one/two rows of
-  // uninitialised scratch. Derive them from the rows that actually exist.
   const int rows = Height >> 1;
-  const int lasty = 2 * rows - 4;  // largest y whose dpn row exists
-  const int lastyy = 2 * rows - 6; // largest y whose dpnn row exists
+  const int lasty = 2 * rows - 4;
+  const int lastyy = 2 * rows - 6;
+  const int words = (Width + 63) >> 6;
+  const int t3 = 3 << (bits_per_pixel - 8);
+  const int t19 = 19 << (bits_per_pixel - 8);
 
-  HighRowBits<pixel_t> high;
-  high.tbuffer = tbuffer;
-  high.tpitch = tpitch;
-  high.rows = rows;
-  high.Width = Width;
-  high.words = (Width + 63) >> 6;
-  high.threshold = 19 << (bits_per_pixel - 8);
-
-  for (int y = 2; y <= lasty; y += 2) {
-    const int rowDp = y >> 1;
-    for (int x = 1; x < Width - 1; x++) {
-      AnalyzeOnePixel<pixel_t, bits_per_pixel, 1>(dstp, dppp, dpp, dp, dpn, dpnn, x, y, Width, lastyy,
-        high, rowDp - 2, rowDp - 1, rowDp + 1, rowDp + 2);
+  std::vector<uint64_t> smallBits((size_t)rows * words);
+  std::vector<uint64_t> highBits((size_t)rows * words);
+  for (int r = 0; r < rows; ++r)
+  {
+    const pixel_t *row = tbuffer + (size_t)r * tpitch;
+    uint64_t *sm = smallBits.data() + (size_t)r * words;
+    uint64_t *hi = highBits.data() + (size_t)r * words;
+    for (int w = 0; w < words; ++w)
+    {
+      const int base = w << 6;
+      const int end = std::min(base + 64, Width);
+      uint64_t smv = 0, hiv = 0;
+      for (int x = base; x < end; ++x)
+      {
+        const int v = row[x];
+        const uint64_t bit = uint64_t(1) << (x - base);
+        if (v <= t3) smv |= bit;
+        if (v > t19) hiv |= bit;
+      }
+      sm[w] = smv;
+      hi[w] = hiv;
     }
-    dppp += tpitch;
-    dpp += tpitch;
-    dp += tpitch;
-    dpn += tpitch;
-    dpnn += tpitch;
+  }
+
+  std::vector<uint64_t> winBits((size_t)rows * words);
+  std::vector<uint8_t> winBuilt(rows, 0);
+
+  auto shifted = [words](const uint64_t *b, int w, int delta) -> uint64_t {
+    if (delta > 0)
+    {
+      uint64_t v = b[w] >> delta;
+      if (w + 1 < words) v |= b[w + 1] << (64 - delta);
+      return v;
+    }
+    if (delta < 0)
+    {
+      const int s = -delta;
+      uint64_t v = b[w] << s;
+      if (w > 0) v |= b[w - 1] >> (64 - s);
+      return v;
+    }
+    return b[w];
+  };
+
+  auto ensureWin = [&](int r) {
+    if (winBuilt[r]) return;
+    winBuilt[r] = 1;
+    const uint64_t *hi = highBits.data() + (size_t)r * words;
+    uint64_t *win = winBits.data() + (size_t)r * words;
+    for (int w = 0; w < words; ++w)
+    {
+      uint64_t v = hi[w];
+      for (int d = 1; d <= 4; ++d)
+        v |= shifted(hi, w, d) | shifted(hi, w, -d);
+      win[w] = v;
+    }
+  };
+
+  static const auto expand8 = []() {
+    std::array<uint64_t, 256> t{};
+    for (int m = 0; m < 256; ++m)
+    {
+      uint64_t v = 0;
+      for (int k = 0; k < 8; ++k)
+        if (m & (1 << k))
+          v |= uint64_t(1) << (8 * k);
+      t[m] = v;
+    }
+    return t;
+  }();
+
+  for (int y = 2; y <= lasty; y += 2)
+  {
+    const int r = y >> 1;
+    ensureWin(r - 1);
+    ensureWin(r + 1);
+    if (r >= 2) ensureWin(r - 2);
+    if (r <= rows - 3) ensureWin(r + 2);
+
+    const uint64_t *smDp = smallBits.data() + (size_t)r * words;
+    const uint64_t *smDpp = smallBits.data() + (size_t)(r - 1) * words;
+    const uint64_t *smDpn = smallBits.data() + (size_t)(r + 1) * words;
+    const uint64_t *hiDp = highBits.data() + (size_t)r * words;
+    const uint64_t *hiDpp = highBits.data() + (size_t)(r - 1) * words;
+    const uint64_t *hiDpn = highBits.data() + (size_t)(r + 1) * words;
+    const uint64_t *winDpp = winBits.data() + (size_t)(r - 1) * words;
+    const uint64_t *winDpn = winBits.data() + (size_t)(r + 1) * words;
+    const uint64_t *winDppp = r >= 2 ? winBits.data() + (size_t)(r - 2) * words : nullptr;
+    const uint64_t *winDpnn = r <= rows - 3 ? winBits.data() + (size_t)(r + 2) * words : nullptr;
+
+    for (int w = 0; w < words; ++w)
+    {
+      const int base = w << 6;
+      uint64_t valid = ~uint64_t(0);
+      if ((w << 6) + 64 > Width)
+      {
+        const int rem = Width - base;
+        valid = rem >= 64 ? ~uint64_t(0) : ((uint64_t(1) << rem) - 1);
+      }
+      if (w == 0) valid &= ~uint64_t(1);
+      const int lastBit = (Width - 1) - base;
+      if (lastBit >= 0 && lastBit < 64) valid &= ~(uint64_t(1) << lastBit);
+
+      const uint64_t sdp = smDp[w];
+      const uint64_t sdpp = smDpp[w];
+      const uint64_t sdpn = smDpn[w];
+      const uint64_t allNeighborsSmall =
+        shifted(smDp, w, -1) & shifted(smDp, w, 1) &
+        shifted(smDpp, w, -1) & sdpp & shifted(smDpp, w, 1) &
+        shifted(smDpn, w, -1) & sdpn & shifted(smDpn, w, 1);
+      const uint64_t C = (~sdp) & (~allNeighborsSmall) & valid;
+      const uint64_t hdp = hiDp[w];
+      const uint64_t D = C & hdp;
+
+      uint64_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+      auto addMask = [&](uint64_t m) {
+        uint64_t c = m;
+        uint64_t t = b0 ^ c; c = b0 & c; b0 = t;
+        t = b1 ^ c; c = b1 & c; b1 = t;
+        t = b2 ^ c; c = b2 & c; b2 = t;
+        b3 ^= c;
+      };
+      const uint64_t hdpp_m = shifted(hiDpp, w, -1);
+      const uint64_t hdpp_0 = hiDpp[w];
+      const uint64_t hdpp_p = shifted(hiDpp, w, 1);
+      const uint64_t hdp_m = shifted(hiDp, w, -1);
+      const uint64_t hdp_p = shifted(hiDp, w, 1);
+      const uint64_t hdpn_m = shifted(hiDpn, w, -1);
+      const uint64_t hdpn_0 = hiDpn[w];
+      const uint64_t hdpn_p = shifted(hiDpn, w, 1);
+      addMask(hdpp_m); addMask(hdpp_0); addMask(hdpp_p);
+      addMask(hdp_m); addMask(hdp_p);
+      addMask(hdpn_m); addMask(hdpn_0); addMask(hdpn_p);
+
+      const uint64_t ge3 = b3 | b2 | (b1 & b0);
+      const uint64_t ge5 = b3 | (b2 & (b1 | b0));
+      const uint64_t anyDpp = hdpp_m | hdpp_0 | hdpp_p;
+      const uint64_t anyDpn = hdpn_m | hdpn_0 | hdpn_p;
+      const uint64_t upper = anyDpp | winDpp[w];
+      const uint64_t lower = anyDpn | winDpn[w];
+      const uint64_t upper2 = winDppp ? winDppp[w] : 0;
+      const uint64_t lower2 = winDpnn ? winDpnn[w] : 0;
+
+      const uint64_t add2cond = (upper & (lower | upper2)) | (~upper & lower & lower2);
+      const uint64_t deep = D & ge3;
+      const uint64_t out3 = deep & add2cond;
+      const uint64_t out5 = deep & ~add2cond & ge5;
+
+      for (int off = 0; off < 64; off += 8)
+      {
+        const int px = base + off;
+        if (px >= Width) break;
+        const uint8_t c8 = (uint8_t)(C >> off);
+        const uint8_t o3 = (uint8_t)(out3 >> off);
+        const uint8_t o5 = (uint8_t)(out5 >> off);
+        const uint64_t v = expand8[c8] | (expand8[o3] << 1) | (expand8[o5] << 2);
+        const int n = std::min(8, Width - px);
+        memcpy(dstp + px, &v, n);
+      }
+    }
     dstp += dst_pitch;
   }
 }
 // instantiate
-template void AnalyzeDiffMask_Planar<uint8_t,8>(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer8, ptrdiff_t tpitch, int Width, int Height);
-template void AnalyzeDiffMask_Planar<uint16_t, 10>(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer8, ptrdiff_t tpitch, int Width, int Height);
-template void AnalyzeDiffMask_Planar<uint16_t, 12>(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer8, ptrdiff_t tpitch, int Width, int Height);
-template void AnalyzeDiffMask_Planar<uint16_t, 14>(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer8, ptrdiff_t tpitch, int Width, int Height);
-template void AnalyzeDiffMask_Planar<uint16_t, 16>(uint8_t* dstp, ptrdiff_t dst_pitch, uint8_t* tbuffer8, ptrdiff_t tpitch, int Width, int Height);
+template void AnalyzeDiffMask_Planar<uint8_t,8>(uint8_t* __restrict dstp, ptrdiff_t dst_pitch, const uint8_t* __restrict tbuffer8, ptrdiff_t tpitch, int Width, int Height);
+template void AnalyzeDiffMask_Planar<uint16_t, 10>(uint8_t* __restrict dstp, ptrdiff_t dst_pitch, const uint8_t* __restrict tbuffer8, ptrdiff_t tpitch, int Width, int Height);
+template void AnalyzeDiffMask_Planar<uint16_t, 12>(uint8_t* __restrict dstp, ptrdiff_t dst_pitch, const uint8_t* __restrict tbuffer8, ptrdiff_t tpitch, int Width, int Height);
+template void AnalyzeDiffMask_Planar<uint16_t, 14>(uint8_t* __restrict dstp, ptrdiff_t dst_pitch, const uint8_t* __restrict tbuffer8, ptrdiff_t tpitch, int Width, int Height);
+template void AnalyzeDiffMask_Planar<uint16_t, 16>(uint8_t* __restrict dstp, ptrdiff_t dst_pitch, const uint8_t* __restrict tbuffer8, ptrdiff_t tpitch, int Width, int Height);
 
 // HBD ready
 template<typename pixel_t>
-void buildABSDiffMask2_c(const uint8_t* prvp, const uint8_t* nxtp,
+void buildABSDiffMask2_c(const uint8_t* __restrict prvp, const uint8_t* __restrict nxtp,
   uint8_t* __restrict dstp, ptrdiff_t prv_pitch, ptrdiff_t nxt_pitch, ptrdiff_t dst_pitch, int width, int height, int bits_per_pixel)
 {
   if (width <= 0)
@@ -330,7 +291,7 @@ void buildABSDiffMask2_c(const uint8_t* prvp, const uint8_t* nxtp,
 
 
 template<typename pixel_t>
-void check_combing_c(const pixel_t* srcp, uint8_t* __restrict cmkp, int width, int height, ptrdiff_t src_pitch, ptrdiff_t cmk_pitch, int cthresh)
+void check_combing_c(const pixel_t* __restrict srcp, uint8_t* __restrict cmkp, int width, int height, ptrdiff_t src_pitch, ptrdiff_t cmk_pitch, int cthresh)
 {
   // cthresh is scaled to actual bit depth.
   // The four neighbouring rows are addressed off srcp rather than tracked as their own pointers:
@@ -339,17 +300,19 @@ void check_combing_c(const pixel_t* srcp, uint8_t* __restrict cmkp, int width, i
   // no luma masking
   for (int y = 0; y < height; ++y)
   {
-    const pixel_t *upp = srcp - src_pitch;
-    const pixel_t *dn = srcp + src_pitch;
+    const pixel_t *__restrict upp = srcp - src_pitch;
+    const pixel_t *__restrict dn = srcp + src_pitch;
+    const pixel_t *__restrict upp2 = srcp - src_pitch * 2;
+    const pixel_t *__restrict dn2 = srcp + src_pitch * 2;
     for (int x = 0; x < width; ++x)
     {
       const int sFirst = (int)srcp[x] - (int)upp[x];
       const int sSecond = (int)srcp[x] - (int)dn[x];
-      const bool edge = (sFirst > cthresh && sSecond > cthresh) ||
-        (sFirst < -cthresh && sSecond < -cthresh);
-      const int comb = (int)srcp[x - src_pitch * 2] + ((int)srcp[x] << 2) + (int)srcp[x + src_pitch * 2]
+      const int edge = ((sFirst > cthresh) & (sSecond > cthresh)) |
+        ((sFirst < -cthresh) & (sSecond < -cthresh));
+      const int comb = (int)upp2[x] + ((int)srcp[x] << 2) + (int)dn2[x]
         - 3 * ((int)upp[x] + (int)dn[x]);
-      cmkp[x] = (edge && abs(comb) > cthresh6) ? 0xFF : 0;
+      cmkp[x] = (uint8_t)(-(edge & (std::abs(comb) > cthresh6)));
     }
     srcp += src_pitch;
     cmkp += cmk_pitch;
@@ -360,16 +323,17 @@ template void check_combing_c<uint8_t>(const uint8_t* srcp, uint8_t* __restrict 
 template void check_combing_c<uint16_t>(const uint16_t* srcp, uint8_t* __restrict cmkp, int width, int height, ptrdiff_t src_pitch, ptrdiff_t cmk_pitch, int cthresh);
 
 template<typename pixel_t, typename safeint_t>
-void check_combing_c_Metric1(const pixel_t* srcp, uint8_t* __restrict cmkp, int width, int height, ptrdiff_t src_pitch, ptrdiff_t cmk_pitch, safeint_t cthreshsq)
+void check_combing_c_Metric1(const pixel_t* __restrict srcp, uint8_t* __restrict cmkp, int width, int height, ptrdiff_t src_pitch, ptrdiff_t cmk_pitch, safeint_t cthreshsq)
 {
   // cthresh is scaled to actual bit depth
   for (int y = 0; y < height; ++y)
   {
-    const pixel_t *upp = srcp - src_pitch;
-    const pixel_t *dn = srcp + src_pitch;
+    const pixel_t *__restrict upp = srcp - src_pitch;
+    const pixel_t *__restrict dn = srcp + src_pitch;
     for (int x = 0; x < width; ++x)
     {
-      cmkp[x] = ((safeint_t)(srcp[x] - upp[x]) * (safeint_t)(srcp[x] - dn[x]) > cthreshsq) ? 0xFF : 0;
+      const int cond = (safeint_t)(srcp[x] - upp[x]) * (safeint_t)(srcp[x] - dn[x]) > cthreshsq;
+      cmkp[x] = (uint8_t)(-cond);
     }
     srcp += src_pitch;
     cmkp += cmk_pitch;
@@ -502,3 +466,4 @@ template void do_FillCombedPlanarUpdateCmaskByUV<411>(uint8_t* cmkp, uint8_t* cm
 template void do_FillCombedPlanarUpdateCmaskByUV<420>(uint8_t* cmkp, uint8_t* cmkpU, uint8_t* cmkpV, int Width, int Height, ptrdiff_t cmk_pitch, ptrdiff_t cmk_pitchUV);
 template void do_FillCombedPlanarUpdateCmaskByUV<422>(uint8_t* cmkp, uint8_t* cmkpU, uint8_t* cmkpV, int Width, int Height, ptrdiff_t cmk_pitch, ptrdiff_t cmk_pitchUV);
 template void do_FillCombedPlanarUpdateCmaskByUV<444>(uint8_t* cmkp, uint8_t* cmkpU, uint8_t* cmkpV, int Width, int Height, ptrdiff_t cmk_pitch, ptrdiff_t cmk_pitchUV);
+

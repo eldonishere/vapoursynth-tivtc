@@ -67,6 +67,7 @@ void TFM::fillMissingMics(FrameMatchState &st, bool allMatches)
   {
     if (st.mics[i] == -20 && (i < 3 || micout > 1 || allMatches))
     {
+      ensureTmpFrame(st);
       createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, i, st.tfrm);
       checkCombed(st.tmp, st.n, i, st.blockN, st.xblocks, st.mics, true);
     }
@@ -132,15 +133,16 @@ void TFM::matchMode6(FrameMatchState &st)
 
   if (!slow) st.fmatch = compareFields(st.prv, st.src, st.nxt, 1, st.frstT, nmatch1, nmatch2, mmatch1, mmatch2, st.n);
   else st.fmatch = compareFieldsSlow(st.prv, st.src, st.nxt, 1, st.frstT, nmatch1, nmatch2, mmatch1, mmatch2, st.n);
+  createWeaveFrame(st.dst, st.prv, st.src, st.nxt, st.fmatch, st.dfrm);
   if (micmatching > 0)
     checkmm(st.fmatch, 1, st.frstT, st.dst, st.dfrm, st.tmp, st.tfrm, st.prv, st.src, st.nxt, st.n,
       st.blockN, st.xblocks, st.mics);
-  createWeaveFrame(st.dst, st.prv, st.src, st.nxt, st.fmatch, st.dfrm);
+  ensureDstFrame(st);
   if (checkCombed(st.dst, st.n, st.fmatch, st.blockN, st.xblocks, st.mics, false))
   {
     tcombed = 2;
     if (ubsco) isSC = checkSceneChange(st.prv, st.src, st.nxt, st.n);
-    if (isSC) createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, st.scndT, st.tfrm);
+    if (isSC) { ensureTmpFrame(st); createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, st.scndT, st.tfrm); }
     if (isSC && !checkCombed(st.tmp, st.n, st.scndT, st.blockN, st.xblocks, st.mics, false))
     {
       st.fmatch = st.scndT;
@@ -150,6 +152,7 @@ void TFM::matchMode6(FrameMatchState &st)
     }
     else
     {
+      ensureTmpFrame(st);
       createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, thrdT, st.tfrm);
       if (!checkCombed(st.tmp, st.n, thrdT, st.blockN, st.xblocks, st.mics, false))
       {
@@ -160,7 +163,7 @@ void TFM::matchMode6(FrameMatchState &st)
       }
       else
       {
-        if (isSC) createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, frthT, st.tfrm);
+        if (isSC) { ensureTmpFrame(st); createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, frthT, st.tfrm); }
         if (isSC && !checkCombed(st.tmp, st.n, frthT, st.blockN, st.xblocks, st.mics, false))
         {
           st.fmatch = frthT;
@@ -227,10 +230,11 @@ bool TFM::matchModeNormal(FrameMatchState &st, VSFrameContext *frameCtx)
     st.fmatch = compareFields(st.prv, st.src, st.nxt, 1, st.frstT, nmatch1, nmatch2, mmatch1, mmatch2, st.n);
   else
     st.fmatch = compareFieldsSlow(st.prv, st.src, st.nxt, 1, st.frstT, nmatch1, nmatch2, mmatch1, mmatch2, st.n);
+  createWeaveFrame(st.dst, st.prv, st.src, st.nxt, st.fmatch, st.dfrm);
   if (micmatching > 0)
     checkmm(st.fmatch, 1, st.frstT, st.dst, st.dfrm, st.tmp, st.tfrm, st.prv, st.src, st.nxt, st.n,
       st.blockN, st.xblocks, st.mics);
-  createWeaveFrame(st.dst, st.prv, st.src, st.nxt, st.fmatch, st.dfrm);
+  ensureDstFrame(st);
   if (mode > 3 || (mode > 0 && checkCombed(st.dst, st.n, st.fmatch, st.blockN, st.xblocks, st.mics, false)))
   {
     if (mode < 4) tcombed = 2;
@@ -255,6 +259,7 @@ bool TFM::matchModeNormal(FrameMatchState &st, VSFrameContext *frameCtx)
       }
       else if (mode != 2 || !ubsco || checkSceneChange(st.prv, st.src, st.nxt, st.n))
       {
+        ensureTmpFrame(st);
         createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, tmatch, st.tfrm);
         if (!checkCombed(st.tmp, st.n, tmatch, st.blockN, st.xblocks, st.mics, false))
         {
@@ -279,6 +284,7 @@ bool TFM::matchModeNormal(FrameMatchState &st, VSFrameContext *frameCtx)
         if (micmatching > 0)
           checkmm(tmatch, 3, 4, st.dst, st.dfrm, st.tmp, st.tfrm, st.prv, st.src, st.nxt, st.n,
             st.blockN, st.xblocks, st.mics);
+        ensureTmpFrame(st);
         createWeaveFrame(st.tmp, st.prv, st.src, st.nxt, tmatch, st.tfrm);
         if (!checkCombed(st.tmp, st.n, tmatch, st.blockN, st.xblocks, st.mics, false))
         {
@@ -490,7 +496,7 @@ const VSFrame *TFM::GetFrame(int n, int activationReason, VSFrameContext *frameC
   }
 
   st.dst = vsapi->newVideoFrame(&vi->format, vi->width, vi->height, st.src, core);
-  st.tmp = vsapi->newVideoFrame(&vi->format, vi->width, vi->height, nullptr, core);
+  st.tmp = nullptr;
 
   if (debug) logInfo(vsapi, vscore, "TFM:  ----------------------------------------");
 
@@ -543,10 +549,14 @@ const VSFrame *TFM::GetFrame(int n, int activationReason, VSFrameContext *frameC
   return finishFrame(st, d2vfilm, false);
 }
 
-void TFM::checkmm(int &cmatch, int m1, int m2, VSFrame *dst, int &dfrm, VSFrame *tmp, int &tfrm,
+void TFM::checkmm(int &cmatch, int m1, int m2, VSFrame *dst, int &dfrm, VSFrame *&tmp, int &tfrm,
   const VSFrame *prv, const VSFrame *src, const VSFrame *nxt, int n,
   MicArray &blockN, int &xblocks, MicArray &mics)
 {
+  auto ensureTmp = [&]() {
+    if (!tmp)
+      tmp = vsapi->newVideoFrame(&vi->format, vi->width, vi->height, nullptr, vscore);
+  };
   if (cmatch != m1)
   {
     int tx = m1;
@@ -561,6 +571,7 @@ void TFM::checkmm(int &cmatch, int m1, int m2, VSFrame *dst, int &dfrm, VSFrame 
   {
     if (tfrm != m2)
     {
+      ensureTmp();
       createWeaveFrame(tmp, prv, src, nxt, m1, tfrm);
       checkCombed(tmp, n, m1, blockN, xblocks, mics, false);
     }
@@ -580,6 +591,7 @@ void TFM::checkmm(int &cmatch, int m1, int m2, VSFrame *dst, int &dfrm, VSFrame 
   {
     if (tfrm != m1)
     {
+      ensureTmp();
       createWeaveFrame(tmp, prv, src, nxt, m2, tfrm);
       checkCombed(tmp, n, m2, blockN, xblocks, mics, false);
     }
@@ -1553,7 +1565,7 @@ int TFM::compareFieldsSlow2_core(const VSFrame *prv, const VSFrame *src, const V
 }
 
 template<typename pixel_t>
-static void checkSceneChangePlanar_1_c(const pixel_t* srcp, const pixel_t* nxtp,
+static void checkSceneChangePlanar_1_c(const pixel_t* __restrict srcp, const pixel_t* __restrict nxtp,
   int height, int width, ptrdiff_t src_pitch, ptrdiff_t nxt_pitch, uint64_t& diff)
 {
   for (int y = 0; y < height; ++y)
@@ -1573,8 +1585,8 @@ static void checkSceneChangePlanar_1_c(const pixel_t* srcp, const pixel_t* nxtp,
 }
 
 template<typename pixel_t>
-static void checkSceneChangePlanar_2_c(const pixel_t* prvp, const pixel_t* srcp,
-  const pixel_t* nxtp, int height, int width, ptrdiff_t prv_pitch, ptrdiff_t src_pitch,
+static void checkSceneChangePlanar_2_c(const pixel_t* __restrict prvp, const pixel_t* __restrict srcp,
+  const pixel_t* __restrict nxtp, int height, int width, ptrdiff_t prv_pitch, ptrdiff_t src_pitch,
   ptrdiff_t nxt_pitch, uint64_t& diffp, uint64_t& diffn)
 {
   for (int y = 0; y < height; ++y)
@@ -1711,6 +1723,27 @@ void TFM::createWeaveFrame(VSFrame *dst, const VSFrame *prv, const VSFrame *src,
     }
   }
   cfrm = match;
+}
+
+// Make sure st.dst holds st.fmatch, reusing a candidate already woven into st.tmp instead of
+// weaving it a second time.
+void TFM::ensureDstFrame(FrameMatchState &st) const
+{
+  if (st.dfrm == st.fmatch)
+    return;
+  if (st.tfrm == st.fmatch)
+  {
+    std::swap(st.dst, st.tmp);
+    std::swap(st.dfrm, st.tfrm);
+  }
+  else
+    createWeaveFrame(st.dst, st.prv, st.src, st.nxt, st.fmatch, st.dfrm);
+}
+
+void TFM::ensureTmpFrame(FrameMatchState &st) const
+{
+  if (!st.tmp)
+    st.tmp = vsapi->newVideoFrame(&vi->format, vi->width, vi->height, nullptr, vscore);
 }
 
 void TFM::putFrameProperties(VSFrame *dst, int match, int combed, bool d2vfilm, const MicArray &mics) const

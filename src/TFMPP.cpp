@@ -226,17 +226,17 @@ void TFMPP::buildMotionMask_core(const VSFrame *prv, const VSFrame *src, const V
   for (int b = 0; b < np; ++b)
   {
     const int plane = b;
-    const pixel_t *prvpp = reinterpret_cast<const pixel_t *>(vsapi->getReadPtr(prv, plane));
+    const pixel_t *__restrict prvpp = reinterpret_cast<const pixel_t *>(vsapi->getReadPtr(prv, plane));
     const ptrdiff_t prv_pitch = vsapi->getStride(prv, plane) / sizeof(pixel_t);
 
-    const pixel_t *srcpp = reinterpret_cast<const pixel_t*>(vsapi->getReadPtr(src, plane));
+    const pixel_t *__restrict srcpp = reinterpret_cast<const pixel_t*>(vsapi->getReadPtr(src, plane));
     const ptrdiff_t src_pitch = vsapi->getStride(src, plane) / sizeof(pixel_t);
     
     const int width = vsapi->getFrameWidth(src, plane);
     const int height = vsapi->getFrameHeight(src, plane);
 
 
-    const pixel_t *nxtpp = reinterpret_cast<const pixel_t*>(vsapi->getReadPtr(nxt, plane));
+    const pixel_t *__restrict nxtpp = reinterpret_cast<const pixel_t*>(vsapi->getReadPtr(nxt, plane));
     const ptrdiff_t nxt_pitch = vsapi->getStride(nxt, plane) / sizeof(pixel_t);
 
     uint8_t *__restrict maskw = vsapi->getWritePtr(mask, b);
@@ -251,12 +251,12 @@ void TFMPP::buildMotionMask_core(const VSFrame *prv, const VSFrame *src, const V
       memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
       for (int y = 1; y < height - 1; ++y)
       {
-        const pixel_t *p0 = prvpp;
-        const pixel_t *p1 = prvpp + prv_pitch;
-        const pixel_t *p2 = prvpp + 2 * prv_pitch;
-        const pixel_t *s0 = srcpp;
-        const pixel_t *s1 = srcpp + src_pitch;
-        const pixel_t *s2 = srcpp + 2 * src_pitch;
+        const pixel_t *__restrict p0 = prvpp;
+        const pixel_t *__restrict p1 = prvpp + prv_pitch;
+        const pixel_t *__restrict p2 = prvpp + 2 * prv_pitch;
+        const pixel_t *__restrict s0 = srcpp;
+        const pixel_t *__restrict s1 = srcpp + src_pitch;
+        const pixel_t *__restrict s2 = srcpp + 2 * src_pitch;
         for (int x = 0; x < width; ++x)
         {
           const int d0 = std::abs((int)p0[x] - (int)s0[x]);
@@ -274,12 +274,12 @@ void TFMPP::buildMotionMask_core(const VSFrame *prv, const VSFrame *src, const V
       memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
       for (int y = 1; y < height - 1; ++y)
       {
-        const pixel_t *n0p = nxtpp;
-        const pixel_t *n1 = nxtpp + nxt_pitch;
-        const pixel_t *n2p = nxtpp + 2 * nxt_pitch;
-        const pixel_t *s0 = srcpp;
-        const pixel_t *s1 = srcpp + src_pitch;
-        const pixel_t *s2 = srcpp + 2 * src_pitch;
+        const pixel_t *__restrict n0p = nxtpp;
+        const pixel_t *__restrict n1 = nxtpp + nxt_pitch;
+        const pixel_t *__restrict n2p = nxtpp + 2 * nxt_pitch;
+        const pixel_t *__restrict s0 = srcpp;
+        const pixel_t *__restrict s1 = srcpp + src_pitch;
+        const pixel_t *__restrict s2 = srcpp + 2 * src_pitch;
         for (int x = 0; x < width; ++x)
         {
           const int d0 = std::abs((int)n0p[x] - (int)s0[x]);
@@ -298,15 +298,15 @@ void TFMPP::buildMotionMask_core(const VSFrame *prv, const VSFrame *src, const V
       memset(maskw - msk_pitch, 0xFF, msk_pitch*height);
       for (int y = 1; y < height - 1; ++y)
       {
-        const pixel_t *p0p = prvpp;
-        const pixel_t *pc = prvpp + prv_pitch;
-        const pixel_t *p2p = prvpp + 2 * prv_pitch;
-        const pixel_t *n0p = nxtpp;
-        const pixel_t *nc = nxtpp + nxt_pitch;
-        const pixel_t *n2p = nxtpp + 2 * nxt_pitch;
-        const pixel_t *s0 = srcpp;
-        const pixel_t *sc = srcpp + src_pitch;
-        const pixel_t *s2 = srcpp + 2 * src_pitch;
+        const pixel_t *__restrict p0p = prvpp;
+        const pixel_t *__restrict pc = prvpp + prv_pitch;
+        const pixel_t *__restrict p2p = prvpp + 2 * prv_pitch;
+        const pixel_t *__restrict n0p = nxtpp;
+        const pixel_t *__restrict nc = nxtpp + nxt_pitch;
+        const pixel_t *__restrict n2p = nxtpp + 2 * nxt_pitch;
+        const pixel_t *__restrict s0 = srcpp;
+        const pixel_t *__restrict sc = srcpp + src_pitch;
+        const pixel_t *__restrict s2 = srcpp + 2 * src_pitch;
         for (int x = 0; x < width; ++x)
         {
           const bool a = std::abs((int)p0p[x] - (int)s0[x]) > mthresh_scaled;
@@ -352,28 +352,28 @@ void TFMPP::denoisePlanar(VSFrame *mask) const
   const int np = vsapi->getVideoFrameFormat(mask)->numPlanes;
   for (int b = 0; b < np; ++b)
   {
-    uint8_t *maskpp = vsapi->getWritePtr(mask, b);
+    uint8_t *base = vsapi->getWritePtr(mask, b);
     const ptrdiff_t msk_pitch = vsapi->getStride(mask, b);
-    uint8_t *maskp = maskpp + msk_pitch;
-    uint8_t *maskpn = maskp + msk_pitch;
     const int Height = vsapi->getFrameHeight(mask, b);
     const int Width = vsapi->getFrameWidth(mask, b);
+    std::vector<uint8_t> rowCopy(Width);
     for (int y = 1; y < Height - 1; ++y)
     {
+      const uint8_t *__restrict orig = rowCopy.data();
+      uint8_t *__restrict cur = base + y * msk_pitch;
+      memcpy(rowCopy.data(), cur, Width);
+      const uint8_t *__restrict prev = base + (y - 1) * msk_pitch;
+      const uint8_t *__restrict next = base + (y + 1) * msk_pitch;
       for (int x = 1; x < Width - 1; ++x)
       {
-        if (maskp[x] == 0xFF)
-        {
-          // Mask values are only 0 or 0xFF, so "any neighbour is set" is one OR. An isolated
-          // set pixel is cleared; a pixel with any set neighbour is kept as-is.
-          maskp[x] = maskpp[x - 1] | maskpp[x] | maskpp[x + 1] |
-            maskp[x - 1] | maskp[x + 1] |
-            maskpn[x - 1] | maskpn[x] | maskpn[x + 1];
-        }
+        // Mask values are only 0 or 0xFF, so clearing an isolated set pixel is just
+        // center & (OR of its eight neighbours), with no branches. A set neighbour is
+        // never cleared while adjacent to this pixel, so the row copy gives the same
+        // result as the original left-to-right in-place update and can be vectorised.
+        cur[x] = orig[x] & (prev[x - 1] | prev[x] | prev[x + 1] |
+          orig[x - 1] | orig[x + 1] |
+          next[x - 1] | next[x] | next[x + 1]);
       }
-      maskpp += msk_pitch;
-      maskp += msk_pitch;
-      maskpn += msk_pitch;
     }
   }
 }
@@ -1271,3 +1271,4 @@ TFMPP::~TFMPP()
   vsapi->freeNode(child);
   vsapi->freeNode(clip2);
 }
+
